@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Оплата — B&amp;T Planner</title>
+  <link rel="icon" href="logo-light.svg" type="image/svg+xml" media="(prefers-color-scheme: light)" />
+  <link rel="icon" href="logo-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)" />
+  <link rel="stylesheet" href="legal.css" />
+  <style>
+    .back { display: inline-block; margin-top: 8px; padding: 12px 20px; border-radius: 12px; background: var(--accent);
+            color: #1B1C1F; font-weight: 600; text-decoration: none; }
+  </style>
+</head>
+<body>
+<!-- Сюда Platega возвращает после оплаты (return) и после неудачи (failedUrl, ?failed=1).
+     Pro включает колбэк Platega, а не эта страница: она только подсказывает, что делать дальше. -->
+<main>
+  <a class="brand" href="pricing.html">
+    <picture>
+      <source srcset="logo-dark.svg" media="(prefers-color-scheme: dark)" />
+      <img src="logo-light.svg" width="40" height="40" alt="" />
+    </picture>
+    <span>B&amp;T Planner</span>
+  </a>
+  <section id="ok">
+    <h1>Спасибо!</h1>
+    <p class="lead">Как только банк подтвердит платёж, Pro включится сам, а бот пришлёт сообщение. Обычно это несколько секунд.</p>
+    <a class="back" href="https://t.me/BT_plannerbot">Вернуться в бот</a>
+  </section>
+  <section id="failed" hidden>
+    <h1>Оплата не прошла</h1>
+    <p class="lead">Деньги не списаны. Попробуй ещё раз в боте командой /pro — или напиши в поддержку.</p>
+    <a class="back" href="https://t.me/BT_plannerbot">Вернуться в бот</a>
+  </section>
+  <p class="hint">Вопросы об оплате: Telegram <a href="https://t.me/rw8js7">@rw8js7</a>,
+    email <a href="mailto:baevmkha@gmail.com">baevmkha@gmail.com</a>.</p>
+</main>
+<script>
+  if (new URLSearchParams(location.search).has("failed")) {
+    document.getElementById("ok").hidden = true;
+    document.getElementById("failed").hidden = false;
+  }
+</script>
+</body>
+</html>

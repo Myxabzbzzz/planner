@@ -27,6 +27,17 @@ export const planPrice = (p: SubPlan) => (p.rub ? rub(p.rub) : `${p.stars} ⭐`)
 export const planDetails = (p: SubPlan) =>
   [p.rub ? `${p.stars} ⭐` : "", p.recurring ? "автопродление" : "разово", p.note ?? ""].filter(Boolean).join(" · ");
 
+/**
+ * Кнопка оплаты картой: «Pro · месяц — 280 ₽ в месяц» и под ней «автоплатёж по СБП».
+ * autopay — включены ли у магазина автоплатежи; без них месяц тоже разовый.
+ */
+const isAutopay = (p: SubPlan, autopay: boolean) => autopay && p.id === "month";
+// комиссию платёжной системы платит покупатель — точная сумма на странице оплаты
+export const cardPrice = (p: SubPlan, autopay: boolean) => `${rub(p.rub ?? 0)} + комиссия${isAutopay(p, autopay) ? " в месяц" : ""}`;
+export const cardDetails = (p: SubPlan, autopay: boolean) =>
+  [isAutopay(p, autopay) ? "автоплатёж по СБП, отключается в любой момент" : "разово · карта, СБП, SberPay", p.note ?? ""]
+    .filter(Boolean).join(" · ");
+
 /** Плашка на главном экране: видна на Free и в пробный период, после оплаты исчезает. */
 export function proBanner(s: Subscription): { title: string; hint: string } | null {
   if (s.status === "pro" || s.status === "lifetime") return null;

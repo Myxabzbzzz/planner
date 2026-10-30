@@ -6,6 +6,18 @@ export { fmtAmount, fmtNumber };
 
 export type View = { text: string; buttons?: Button[][] };
 
+// те же контакты, что в terms.html (раздел 10)
+export const SUPPORT_URL = "https://t.me/rw8js7";
+export const SUPPORT_EMAIL = "baevmkha@gmail.com";
+
+export function renderSupport(): View {
+  return {
+    text: "💬 Поддержка\n\nВопросы, ошибки, оплата и возвраты — пиши в Telegram @rw8js7 " +
+      `или на почту ${SUPPORT_EMAIL}. Отвечаем обычно в течение дня.`,
+    buttons: [[{ text: "💬 Написать в поддержку", url: SUPPORT_URL }]],
+  };
+}
+
 function chunk<T>(xs: T[], size: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < xs.length; i += size) out.push(xs.slice(i, i + size));
@@ -95,6 +107,7 @@ export function renderSettings(s: SettingsSummary): View {
       [{ text: "💰 Лимит на месяц", callback_data: "set:limit" }],
       [{ text: "📲 Двойной тап", callback_data: "set:tap" }],
       [{ text: "🔔 Уведомления", callback_data: "set:notify" }],
+      [{ text: "💬 Поддержка", url: SUPPORT_URL }],
     ],
   };
 }

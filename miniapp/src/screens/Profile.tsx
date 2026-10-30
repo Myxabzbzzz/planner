@@ -1,5 +1,5 @@
 import { Heat, MoneyMonths, TaskWeeks } from "../components/Charts";
-import { IconFlame, IconGear, IconHome, IconLock, IconMedal, IconStar, IconToday } from "../components/Icons";
+import { IconChat, IconFlame, IconGear, IconHome, IconLock, IconMedal, IconStar, IconToday } from "../components/Icons";
 import { Meter, Ring } from "../components/Meter";
 import { Card, ErrorCard, Loading } from "../components/States";
 import type { Api } from "../api";
@@ -8,7 +8,7 @@ import { days as daysWord, fmtAmount, fmtDayTitle } from "../format";
 import { useLoad } from "../load";
 import { subStatus } from "../subscription";
 import { offerHomeScreen } from "../homeScreen";
-import { useHomeScreen } from "../telegram";
+import { openSupport, useHomeScreen } from "../telegram";
 
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 
@@ -203,6 +203,11 @@ export function Profile({ api, refresh = 0, onSettings, onAccount, onPro, onCale
           <span style={{ color: "var(--fg-3)" }}><IconLock /></span>
           <span className="grow row-title" style={{ minHeight: 0 }}>Аккаунт</span>
           <span className="meta">валюта, выгрузка</span>
+        </button>
+        <button type="button" className="row" style={{ width: "100%", padding: "8px 16px" }} onClick={openSupport}>
+          <span style={{ color: "var(--fg-3)" }}><IconChat /></span>
+          <span className="grow row-title" style={{ minHeight: 0 }}>Поддержка</span>
+          <span className="meta">вопросы, оплата</span>
         </button>
       </Card>
     </>

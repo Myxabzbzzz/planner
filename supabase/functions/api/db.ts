@@ -77,6 +77,10 @@ export const ARG_NAMES: Record<string, string[]> = {
   delete_account: ["p_user"],
   rate_limit: ["p_user", "p_action", "p_limit", "p_window"],
   is_pro: ["p_user"],
+  platega_order_create: ["p_user", "p_plan", "p_amount", "p_kind"],
+  platega_order_attach: ["p_order", "p_id"],
+  platega_active_subscription: ["p_user"],
+  platega_callback: ["p_order", "p_id", "p_subscription", "p_status", "p_amount", "p_currency", "p_next_charge"],
 };
 
 export function supabaseApiDb(sb: SupabaseClient): ApiDb {

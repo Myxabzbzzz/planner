@@ -1,6 +1,7 @@
 import type { ApiDb, InboxInsert } from "./db.ts";
 import { LIMITS } from "../_shared/limits.ts";
 import { invoiceFor, PLANS, type Plan, planNote, plansOnSale } from "../_shared/plans.ts";
+import { type OrderStore, type Platega, startCheckout, usesAutopay } from "../_shared/platega.ts";
 import type { Files, Payments } from "../_shared/telegram.ts";
 import { type ExportData, exportFile, withColors } from "./export_book.ts";
 import { type Auth, MAX_AGE_READ, MAX_AGE_SENSITIVE, MAX_AGE_WRITE, verifyInitData } from "./initdata.ts";
@@ -12,6 +13,8 @@ export type ApiDeps = {
   nowSec: () => number;
   newId?: () => string;
   pay?: Payments; // счета в Telegram Stars
+  platega?: Platega; // карта и СБП; без ключей кнопок оплаты картой нет
+  miniappUrl?: string; // сюда Platega возвращает после оплаты (paid.html)
   files?: Files; // выгрузка файлом в чат с ботом
   calendarBase?: string; // …/functions/v1/calendar/ — к нему приклеивается токен ленты
 };
@@ -620,6 +623,37 @@ async function serve(req: Request, d: ApiDeps, url: URL, path: string, auth: Aut
       return json(429, { error: "too_many" });
     }
     if (req.method === "POST") {
+      if (path === "/subscription/platega") {
+        const plan = (await readJson(req)).plan;
+        if (!(typeof plan === "string" && Object.hasOwn(PLANS, plan))) throw new BadRequest();
+        if (!d.platega || !d.miniappUrl) return json(503, { error: "payments_unavailable" });
+        if (!await allow(d.db, user.id, "checkout")) return json(429, { error: "too_many" });
+        const sub = await d.db.call("api_subscription", [user.id]) as { founder_sold?: number; autorenew?: boolean } | null;
+        if (plan === "lifetime" && !plansOnSale(sub?.founder_sold ?? 0).includes("lifetime")) {
+          return json(409, { error: "sold_out" });
+        }
+        // вторая подписка списывала бы дважды в месяц
+        if (usesAutopay(d.platega, plan as Plan) && sub?.autorenew) return json(409, { error: "already_subscribed" });
+        const store: OrderStore = {
+          createOrder: async (u, p, amount, kind) =>
+            String(await d.db.call("platega_order_create", [u, p, amount, kind])),
+          attach: async (order, id) => void await d.db.call("platega_order_attach", [order, id]),
+        };
+        return json(200, {
+          url: await startCheckout(store, d.platega, {
+            userId: user.id, tgId: auth.tgId, userName: `tg:${auth.tgId}`, plan: plan as Plan, miniappUrl: d.miniappUrl,
+          }),
+        });
+      }
+      if (path === "/subscription/cancel") {
+        if (!d.platega) return json(503, { error: "payments_unavailable" });
+        const id = await d.db.call("platega_active_subscription", [user.id]);
+        if (typeof id !== "string") return json(404, { error: "not_found" });
+        await d.platega.cancelSubscription(id);
+        // колбэк SUBSCRIPTION_CANCELLED тоже придёт; отмечаем сразу, чтобы шторка не показывала старое
+        await d.db.call("platega_callback", ["", id, id, "SUBSCRIPTION_CANCELLED", null, null, null]);
+        return json(200, { ok: true });
+      }
       if (path === "/subscription/invoice") {
         const plan = (await readJson(req)).plan;
         if (!(typeof plan === "string" && Object.hasOwn(PLANS, plan))) throw new BadRequest();
@@ -717,7 +751,9 @@ async function serve(req: Request, d: ApiDeps, url: URL, path: string, auth: Aut
         id, title: PLANS[id].title, stars: PLANS[id].stars, rub: PLANS[id].rub, recurring: "subscriptionPeriod" in PLANS[id],
         note: planNote(id, sold),
       }));
-      return json(200, { ...(sub as Record<string, unknown>), plans });
+      // card — Platega (карта и СБП), autopay — месяц через неё с автосписанием, stars — звёзды Telegram
+      const methods = { card: !!(d.platega && d.miniappUrl), autopay: !!(d.platega?.autopay && d.miniappUrl), stars: !!d.pay };
+      return json(200, { ...(sub as Record<string, unknown>), plans, methods });
     }
     const r = route(path, url.searchParams, user.id);
     if (!r) return json(404, { error: "not_found" });

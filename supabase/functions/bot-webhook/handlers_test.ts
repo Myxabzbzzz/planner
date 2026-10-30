@@ -3,6 +3,7 @@ import { handleUpdate, RetryLater, TERMS_VERSION } from "./handlers.ts";
 import type { Db, NewInbox, Queue, Subscription, User } from "./db.ts";
 import type { Invoice, Payments } from "../_shared/telegram.ts";
 import type { Button, Tg } from "../_shared/telegram.ts";
+import type { Platega } from "../_shared/platega.ts";
 import { FakeMenuDb } from "./testing.ts";
 
 const ADMIN = 100;
@@ -94,6 +95,22 @@ class FakeDb implements Db {
     const r = this.regular;
     if (r) this.regular = { ...r, created: false };
     return r;
+  }
+  orders: Array<{ userId: string; plan: string; amount: number; kind: string; plategaId?: string }> = [];
+  async createPlategaOrder(userId: string, plan: string, amount: number, kind: "payment" | "subscription") {
+    this.orders.push({ userId, plan, amount, kind });
+    return `o${this.orders.length}`;
+  }
+  async attachPlategaOrder(orderId: string, plategaId: string) {
+    this.orders[Number(orderId.slice(1)) - 1].plategaId = plategaId;
+  }
+  activeSub: string | null = null;
+  cancelledSubs: string[] = [];
+  async activePlategaSubscription() { return this.activeSub; }
+  async markPlategaCancelled(id: string) {
+    this.cancelledSubs.push(id);
+    this.activeSub = null;
+    this.sub = { ...this.sub, autorenew: false };
   }
   failSubscription = false;
   async subscription() {
@@ -568,6 +585,17 @@ Deno.test("first greeting mentions /privacy and /terms", async () => {
   assert(tg.sent.at(-1)!.text.includes("/terms"));
 });
 
+Deno.test("/support and /paysupport answer anyone, even without access", async () => {
+  const { db, tg, deps } = setup();
+  for (const cmd of ["/support", "/paysupport"]) {
+    await handleUpdate(msg(999, { text: cmd }), deps);
+    const m = tg.sent.at(-1)!;
+    assert(m.text.includes("@rw8js7"));
+    assertEquals(m.buttons, [[{ text: "💬 Написать в поддержку", url: "https://t.me/rw8js7" }]]);
+  }
+  assertEquals(db.users.length, 0);
+});
+
 Deno.test("/terms links the agreement, prices and privacy even before onboarding", async () => {
   const { db, tg, deps } = setup();
   await handleUpdate(msg(ADMIN, { text: "/terms" }), { ...deps, miniappUrl: "https://app.example/" });
@@ -739,4 +767,121 @@ Deno.test("новичок после /start сначала принимает с
   const sent = tg.sent.length;
   await handleUpdate(cb("terms"), d);
   assertEquals(tg.sent.length, sent);
+});
+
+// ——— Platega: карта и СБП ———
+
+class FakePlatega implements Platega {
+  autopay = true;
+  made: string[] = [];
+  cancelled: string[] = [];
+  fail = false;
+  async createPayment(p: { orderId: string; amountRub: number; userName: string }) {
+    if (this.fail) throw new Error("platega down");
+    this.made.push(`pay:${p.orderId}:${p.amountRub}:${p.userName}`);
+    return { transactionId: "tx-1", url: "https://pay.platega.io/?id=tx-1" };
+  }
+  async createSubscription(p: { amountRub: number }) {
+    this.made.push(`sub:${p.amountRub}`);
+    return { transactionId: "sub-1", url: "https://pay.platega.io/subscription/sub-1" };
+  }
+  async cancelSubscription(id: string) { this.cancelled.push(id); }
+}
+
+function cardSetup(stars = true) {
+  const s = paySetup();
+  const platega = new FakePlatega();
+  return { ...s, platega, deps: { ...s.deps, pay: stars ? s.pay : undefined, platega, miniappUrl: "https://app.example/" } };
+}
+
+Deno.test("/pro with Platega: card buttons per plan, Stars in one row below", async () => {
+  const { db, tg, deps } = cardSetup();
+  onboarded(db);
+  await handleUpdate(msg(ADMIN, { text: "/pro" }), deps);
+  const m = tg.sent.at(-1)!;
+  assertEquals(m.buttons!.slice(0, 3).map((r) => r.map((b) => b.callback_data)), [["card:month"], ["card:year"], ["card:lifetime"]]);
+  assert(m.buttons![0][0].text.includes("280 ₽ + комиссия в месяц"));
+  assert(m.text.includes("комиссия платёжной системы"));
+  assert(m.buttons![1][0].text.includes("2 090 ₽") && m.buttons![1][0].text.includes("4 месяца в подарок"));
+  assertEquals(m.buttons![3].map((b) => b.text), ["⭐ 150 · месяц", "⭐ 1100 · год", "⭐ 2200 · навсегда"]);
+  assert(m.text.includes("автоплатёж по СБП"));
+});
+
+Deno.test("/pro with only Platega (Stars off) has no Stars row", async () => {
+  const { db, tg, pay, deps } = cardSetup(false);
+  onboarded(db);
+  await handleUpdate(msg(ADMIN, { text: "/pro" }), deps);
+  assertEquals(tg.sent.at(-1)!.buttons!.length, 3);
+  assertEquals(pay.invoices, []);
+  assert(!tg.sent.at(-1)!.text.includes("звёздами"));
+});
+
+Deno.test("card:year makes an order and sends a one-off Platega link", async () => {
+  const { db, tg, platega, deps } = cardSetup();
+  onboarded(db);
+  await handleUpdate(cb("card:year"), deps);
+  assertEquals(db.orders, [{ userId: "u-on", plan: "year", amount: 2090, kind: "payment", plategaId: "tx-1" }]);
+  assertEquals(platega.made, ["pay:o1:2090:@me"]);
+  const m = tg.sent.at(-1)!;
+  assertEquals(m.buttons, [[{ text: "Оплатить 2 090 ₽ + комиссия", url: "https://pay.platega.io/?id=tx-1" }]]);
+  assert(m.text.includes("комиссия платёжной системы"));
+  assert(m.text.includes("https://app.example/terms.html"));
+  assertEquals(db.rateCalls.includes("checkout"), true);
+});
+
+Deno.test("card:month starts the SBP autopay; with one running, it is refused and /pro offers to cancel", async () => {
+  const { db, tg, platega, deps } = cardSetup();
+  onboarded(db);
+  await handleUpdate(cb("card:month"), deps);
+  assertEquals(platega.made, ["sub:280"]);
+  assertEquals(db.orders[0].kind, "subscription");
+  assertEquals(tg.sent.at(-1)!.buttons, [[{ text: "Оформить — 280 ₽ + комиссия в месяц", url: "https://pay.platega.io/subscription/sub-1" }]]);
+
+  db.sub = { status: "pro", pro_until: "2026-11-30T10:00", ai_left: null, ai_per_day: 3, autorenew: true };
+  db.activeSub = "sub-1";
+  await handleUpdate(cb("card:month"), deps);
+  assertEquals(platega.made.length, 1);
+  assert(tg.sent.at(-1)!.text.includes("уже подключён"));
+
+  await handleUpdate(msg(ADMIN, { text: "/pro" }), deps);
+  const m = tg.sent.at(-1)!;
+  assert(m.text.includes("Pro до 30.11.2026 · автоплатёж по СБП"));
+  assert(!m.buttons!.flat().some((b) => b.callback_data === "card:month"));
+  assertEquals(m.buttons!.at(-1), [{ text: "Отключить автопродление", callback_data: "card:cancel" }]);
+
+  await handleUpdate(cb("card:cancel"), deps);
+  assertEquals(platega.cancelled, ["sub-1"]);
+  assertEquals(db.cancelledSubs, ["sub-1"]);
+  assert(tg.edited.at(-1)!.text.includes("Автопродление отключено") && tg.edited.at(-1)!.text.includes("30.11.2026"));
+});
+
+Deno.test("card: sold-out Founder, Platega failure and missing keys are answered, not thrown", async () => {
+  const { db, tg, platega, deps } = cardSetup();
+  onboarded(db);
+  db.sub = { ...db.sub, founder_sold: 100 };
+  await handleUpdate(cb("card:lifetime"), deps);
+  assert(tg.sent.at(-1)!.text.includes("Founder закончились"));
+  assertEquals(db.orders, []);
+
+  platega.fail = true;
+  await handleUpdate(cb("card:year"), deps);
+  assert(tg.sent.at(-1)!.text.includes("Не получилось открыть оплату"));
+
+  await handleUpdate(cb("card:year"), { ...deps, platega: undefined });
+  assertEquals(tg.answerTexts.at(-1), "Оплата картой сейчас недоступна");
+});
+
+Deno.test("without autopay at Platega, /pro sells the month one-off and card:month sends a plain link", async () => {
+  const { db, tg, platega, deps } = cardSetup();
+  platega.autopay = false;
+  onboarded(db);
+  await handleUpdate(msg(ADMIN, { text: "/pro" }), deps);
+  const m = tg.sent.at(-1)!;
+  assertEquals(m.buttons![0][0].text, "💳 Pro · месяц — 280 ₽ + комиссия");
+  assert(m.text.includes("без автопродления") && !m.text.includes("автоплатёж"));
+  await handleUpdate(cb("card:month"), deps);
+  // ник обновился из сообщения /pro
+  assertEquals(platega.made, ["pay:o1:280:@friend"]);
+  assertEquals(db.orders[0].kind, "payment");
+  assertEquals(tg.sent.at(-1)!.buttons, [[{ text: "Оплатить 280 ₽ + комиссия", url: "https://pay.platega.io/?id=tx-1" }]]);
 });

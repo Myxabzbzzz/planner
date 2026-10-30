@@ -237,11 +237,24 @@ export function openInvoice(url: string): Promise<"paid" | "cancelled" | "failed
   return Promise.resolve("pending");
 }
 
+/** Страница оплаты Platega: во встроенном браузере Telegram, мини-приложение остаётся открытым под ним. */
+export function openPayment(url: string) {
+  if (tg?.openLink) tg.openLink(url);
+  else window.open(url, "_blank");
+}
+
 /** Страница рядом с мини-приложением (соглашение, тарифы): в Telegram — во встроенном браузере, поверх приложения. */
 export function openPage(file: string) {
   const url = new URL(file, window.location.href).href;
   if (tg?.openLink) tg.openLink(url);
   else window.open(url, "_blank");
+}
+
+/** Чат поддержки (те же контакты, что в terms.html): в Telegram открывается сразу, мини-приложение сворачивается. */
+export const SUPPORT_URL = "https://t.me/rw8js7";
+export function openSupport() {
+  if (tg?.openTelegramLink) tg.openTelegramLink(SUPPORT_URL);
+  else window.open(SUPPORT_URL, "_blank");
 }
 
 /**

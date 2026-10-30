@@ -31,6 +31,10 @@ class MiniDb implements Db {
   async applyPayment() { return true; }
   async recordRegular() { return null; }
   async acceptTerms() { return true; }
+  async createPlategaOrder() { return "o1"; }
+  async attachPlategaOrder() {}
+  async activePlategaSubscription() { return null; }
+  async markPlategaCancelled() {}
   async subscription() { return { status: "free" as const, pro_until: null, ai_left: 3, ai_per_day: 3 }; }
   async createInbox(row: NewInbox) { this.inbox.push(row); return "11111111-1111-1111-1111-111111111111"; }
   async setInboxReply() {}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { planDetails, planPrice, proBanner, subStatus } from "./subscription";
+import { cardDetails, cardPrice, planDetails, planPrice, proBanner, subStatus } from "./subscription";
 
 const base = { pro_until: null, ai_left: null, ai_per_day: 3, plans: [] };
 
@@ -41,5 +41,21 @@ describe("pro banner on the main screen", () => {
   });
   it("during the trial reminds when it ends", () => {
     expect(proBanner({ ...base, plans, status: "trial", pro_until: "2026-10-15T10:00" })?.title).toBe("Пробный Pro до 15.10");
+  });
+});
+
+describe("оплата картой (Platega)", () => {
+  it("месяц — автоплатёж по СБП, год и навсегда — разово", () => {
+    const month = { id: "month" as const, title: "Pro · месяц", stars: 150, rub: 280, recurring: true };
+    const year = { id: "year" as const, title: "Pro · год", stars: 1100, rub: 2090, recurring: false, note: "4 месяца в подарок" };
+    expect(cardPrice(month, true)).toBe("280 ₽ + комиссия в месяц");
+    expect(cardPrice(year, true)).toBe("2 090 ₽ + комиссия");
+    expect(cardDetails(month, true)).toBe("автоплатёж по СБП, отключается в любой момент");
+    expect(cardDetails(year, true)).toBe("разово · карта, СБП, SberPay · 4 месяца в подарок");
+  });
+  it("пока автоплатежи не включены, месяц тоже разовый", () => {
+    const month = { id: "month" as const, title: "Pro · месяц", stars: 150, rub: 280, recurring: true };
+    expect(cardPrice(month, false)).toBe("280 ₽ + комиссия");
+    expect(cardDetails(month, false)).toBe("разово · карта, СБП, SberPay");
   });
 });

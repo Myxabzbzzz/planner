@@ -432,3 +432,7 @@ verify_jwt = false
 # лента календаря: календари iPhone и Google ходят без ключей, доступ — по секретному токену в ссылке
 [functions.calendar]
 verify_jwt = false
+
+# колбэки Platega: подлинность — по X-MerchantId и X-Secret в заголовках
+[functions.platega-webhook]
+verify_jwt = false

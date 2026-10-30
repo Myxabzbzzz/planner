@@ -124,6 +124,10 @@ export type Subscription = {
   ai_left: number | null;
   ai_per_day: number;
   plans: SubPlan[];
+  /** card — карта и СБП через Platega, stars — звёзды Telegram; у старого сервера поля нет (= только звёзды) */
+  methods?: { card: boolean; stars: boolean; autopay?: boolean };
+  /** идёт автоплатёж по СБП */
+  autorenew?: boolean;
 };
 
 /** Прогноз трат до конца месяца (Pro). forecast — null в первые два дня месяца. */

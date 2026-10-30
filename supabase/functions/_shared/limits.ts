@@ -9,6 +9,8 @@ export const LIMITS = {
   write: { limit: 300, window: "10 minutes" },
   // выгрузка собирает всю историю и шлёт файл в чат — дорого и незачем чаще
   export: { limit: 6, window: "10 minutes" },
+  // каждая ссылка на оплату — заказ у нас и транзакция в Platega
+  checkout: { limit: 10, window: "10 minutes" },
 } as const;
 
 export type LimitAction = keyof typeof LIMITS;

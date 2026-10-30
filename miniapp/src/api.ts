@@ -190,6 +190,9 @@ export function makeApi(
     confirmRegular: (id: string) => postJson<{ ok: true }>(`/regular/${id}/confirm`, {}),
     dismissRegular: (id: string) => postJson<{ ok: true }>(`/regular/${id}/dismiss`, {}),
     invoice: (plan: SubPlan["id"]) => postJson<{ url: string }>("/subscription/invoice", { plan }),
+    /** Ссылка на оплату Platega: месяц — автоплатёж по СБП, остальное — разово картой или СБП. */
+    cardCheckout: (plan: SubPlan["id"]) => postJson<{ url: string }>("/subscription/platega", { plan }),
+    cancelAutorenew: () => postJson<{ ok: true }>("/subscription/cancel", {}),
 
     profile: (months = 6) => get<Profile>("/profile", { months }),
     settings: () => get<Settings>("/settings"),

@@ -130,6 +130,9 @@ production-сборки сам. Это не секрет: адрес публи�
 | `MINIAPP_ORIGIN` | `api` | origin мини-аппа для CORS, например `https://miniapp-seven-psi.vercel.app`. Пока не задан — `api` отвечает `Access-Control-Allow-Origin: *`, как раньше. Только схема и домен, без пути и без слэша на конце |
 | `MINIAPP_URL` | `bot-webhook`, `notify` | адрес Mini App для кнопки; без него кнопки нет |
 | `CRON_SECRET` | `notify`, `fx-sync` | заголовок `x-cron-secret` у cron-вызовов |
+| `PLATEGA_MERCHANT_ID`, `PLATEGA_SECRET` | `api`, `bot-webhook`, `platega-webhook` | оплата картой и СБП через Platega (кабинет → Настройки). Без них кнопок «картой» нет, а `platega-webhook` не стартует. `MINIAPP_URL` тоже нужен: туда Platega возвращает после оплаты (`paid.html`) |
+| `STARS_PAYMENTS` | `api`, `bot-webhook` | `"off"` — убрать оплату звёздами, оставить только Platega |
+| `PLATEGA_AUTOPAY` | `api`, `bot-webhook` | `"on"` — месяц через Platega становится автоплатежом по СБП. Включать только после того, как Platega включит магазину СБП-подписки: до этого `paymentMethod 6` отвечает 400 (проверено 2026-10-30). Без него месяц — разовая оплата на 30 дней |
 
 Задать:
 
@@ -140,7 +143,14 @@ production-сборки сам. Это не секрет: адрес публи�
       OPEN_ACCESS=false \
       MINIAPP_ORIGIN=https://miniapp-seven-psi.vercel.app \
       CRON_SECRET=... \
-      MINIAPP_URL=https://miniapp-seven-psi.vercel.app/
+      MINIAPP_URL=https://miniapp-seven-psi.vercel.app/ \
+      PLATEGA_MERCHANT_ID=... \
+      PLATEGA_SECRET=...
+
+В кабинете Platega: **Настройки → Callback URLs** →
+`https://<ref>.supabase.co/functions/v1/platega-webhook`. Один адрес на всё: платежи, подписки, возвраты, споры.
+Колбэк подписан нашими же `X-MerchantId` и `X-Secret`; при сбое базы функция отвечает 500,
+Platega повторяет через 5, 10 и 15 минут, дальше — переотправка из кабинета.
 
 Проверить список имён: `supabase secrets list --project-ref <ref>`.
 

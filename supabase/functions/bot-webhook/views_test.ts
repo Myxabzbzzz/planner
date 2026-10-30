@@ -1,6 +1,6 @@
 import { assert, assertEquals, assertStringIncludes } from "jsr:@std/assert@1";
 import {
-  fmtAmount, fmtNumber, renderHabits, renderMoney, renderNotify, renderSettings, renderTapGuide, renderTasks, renderToday, renderToken, tzChoice,
+  fmtAmount, fmtNumber, renderHabits, renderMoney, renderNotify, renderSettings, renderSupport, renderTapGuide, renderTasks, renderToday, renderToken, tzChoice,
 } from "./views.ts";
 import { MENU_ROWS, menuKey } from "./keyboard.ts";
 
@@ -117,6 +117,12 @@ Deno.test("renderHabits shows progress against the habit's own weekly target", (
   assertEquals(v.text, "🔁 Привычки\n\nзал — ✅▫️✅▫️✅▫️▫️ · 3/3 🎯");
 });
 
+Deno.test("renderSupport gives both contacts and a button to the chat", () => {
+  const v = renderSupport();
+  assert(v.text.includes("@rw8js7") && v.text.includes("baevmkha@gmail.com"));
+  assertEquals(v.buttons, [[{ text: "💬 Написать в поддержку", url: "https://t.me/rw8js7" }]]);
+});
+
 Deno.test("renderSettings and tzChoice", () => {
   const v = renderSettings({ tz: "Asia/Tashkent", base_currency: "UZS", limit: null, capture_token: "t",
     notify_reminders: true, notify_daily: true, notify_weekly: false });
@@ -126,6 +132,7 @@ Deno.test("renderSettings and tzChoice", () => {
     [{ text: "💰 Лимит на месяц", callback_data: "set:limit" }],
     [{ text: "📲 Двойной тап", callback_data: "set:tap" }],
     [{ text: "🔔 Уведомления", callback_data: "set:notify" }],
+    [{ text: "💬 Поддержка", url: "https://t.me/rw8js7" }],
   ]);
   const t = tzChoice();
   assertEquals(t.buttons!.flat().map((b) => b.callback_data),

@@ -40,6 +40,8 @@ export type Subscription = {
   ai_per_day: number;
   /** сколько человек уже купили «навсегда» — места Founder ограничены */
   founder_sold?: number;
+  /** идёт автоплатёж по СБП (подписка Platega) */
+  autorenew?: boolean;
 };
 
 export interface Db {
@@ -71,6 +73,13 @@ export interface Db {
   applyPayment(userId: string, chargeId: string, plan: string, stars: number, until: string | null,
                recurring: boolean): Promise<boolean>;
   subscription(userId: string): Promise<Subscription>;
+  /** Заказы Platega (карта и СБП) — см. _shared/platega.ts */
+  createPlategaOrder(userId: string, plan: string, amountRub: number, kind: "payment" | "subscription"): Promise<string>;
+  attachPlategaOrder(orderId: string, plategaId: string): Promise<void>;
+  /** id действующей подписки с автоплатежом; null — нет */
+  activePlategaSubscription(userId: string): Promise<string | null>;
+  /** Отмечает подписку отменённой сразу, не дожидаясь колбэка Platega. */
+  markPlategaCancelled(subscriptionId: string): Promise<void>;
   /** false — уже принимал раньше */
   acceptTerms(userId: string, version: string): Promise<boolean>;
   /** «Записать трату» под напоминанием о регулярном платеже; null — платёж уже не активен. */
@@ -149,6 +158,21 @@ export function supabaseDb(sb: SupabaseClient): Db {
     },
     async subscription(userId) {
       return check(await sb.rpc("api_subscription", { p_user: userId })) as Subscription;
+    },
+    async createPlategaOrder(userId, plan, amountRub, kind) {
+      return String(check(await sb.rpc("platega_order_create", { p_user: userId, p_plan: plan, p_amount: amountRub, p_kind: kind })));
+    },
+    async attachPlategaOrder(orderId, plategaId) {
+      check(await sb.rpc("platega_order_attach", { p_order: orderId, p_id: plategaId }));
+    },
+    async activePlategaSubscription(userId) {
+      return check(await sb.rpc("platega_active_subscription", { p_user: userId })) as string | null;
+    },
+    async markPlategaCancelled(subscriptionId) {
+      check(await sb.rpc("platega_callback", {
+        p_order: "", p_id: subscriptionId, p_subscription: subscriptionId, p_status: "SUBSCRIPTION_CANCELLED",
+        p_amount: null, p_currency: null, p_next_charge: null,
+      }));
     },
     async createInbox(row) {
       return (check(await sb.from("inbox").insert(row).select("id").single()) as { id: string }).id;

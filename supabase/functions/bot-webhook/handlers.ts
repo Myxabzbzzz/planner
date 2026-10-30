@@ -1,12 +1,14 @@
 import type { Db, Subscription, User } from "./db.ts";
 import type { Button, Payments, Tg } from "../_shared/telegram.ts";
-import { invoiceLinks, planFromPayload, planNote, planPriceText, PLANS, plansOnSale, PRO_PITCH } from "../_shared/plans.ts";
+import { invoiceLinks, type Plan, planFromPayload, planNote, planPriceText, PLANS, plansOnSale, PRO_PITCH } from "../_shared/plans.ts";
+import { type Platega, startCheckout, usesAutopay } from "../_shared/platega.ts";
 import { MAX_VOICE_SEC, TOO_LONG_VOICE, TOO_MANY } from "../_shared/limits.ts";
 import { fmtAmount } from "../_shared/money.ts";
 
 import type { MenuDb } from "./menu_db.ts";
 import { MENU_ROWS, menuKey } from "./keyboard.ts";
 import { handleMenuButton, handleMenuCallback, handlePendingInput } from "./menu.ts";
+import { renderSupport } from "./views.ts";
 
 export type Deps = {
   db: Db;
@@ -17,6 +19,7 @@ export type Deps = {
   miniappUrl?: string;
   openAccess?: boolean; // любой, кто нажал /start, получает доступ (кроме закрытых через /deny)
   pay?: Payments; // счета в Telegram Stars; без него /pro честно говорит, что оплата недоступна
+  platega?: Platega; // карта и СБП; ссылку на оплату ему же нужен miniappUrl (страница paid.html)
 };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -139,34 +142,124 @@ export async function handleUpdate(update: any, d: Deps): Promise<void> {
   if (update.pre_checkout_query) return await handlePreCheckout(update.pre_checkout_query, d);
 }
 
-// ——— Подписка Pro за Telegram Stars ———
+// ——— Подписка Pro: звёзды Telegram и Platega (карта, СБП) ———
 
 const fmtDay = (local: string | null) => (local ? local.slice(0, 10).split("-").reverse().join(".") : "");
 
 function statusLine(s: Subscription): string {
   if (s.status === "lifetime") return "Сейчас: Pro навсегда ⭐";
-  if (s.status === "pro") return `Сейчас: Pro до ${fmtDay(s.pro_until)}`;
+  if (s.status === "pro") return `Сейчас: Pro до ${fmtDay(s.pro_until)}${s.autorenew ? " · автоплатёж по СБП" : ""}`;
   if (s.status === "trial") return `Сейчас: пробный Pro до ${fmtDay(s.pro_until)}`;
   return `Сейчас: Free — сегодня осталось ${s.ai_left ?? 0} из ${s.ai_per_day} действий ИИ (голосовое или вопрос)`;
 }
+
+const rubText = (n: number) => `${n.toLocaleString("ru-RU").replace(/\s/g, " ")} ₽`;
+// комиссию Platega платит покупатель (на странице оплаты 280 ₽ превращаются в ~304 ₽) — говорим об этом заранее
+const FEE = " + комиссия";
+const FEE_NOTE = "К цене картой и СБП добавляется комиссия платёжной системы — точную сумму покажет страница оплаты до подтверждения.";
+const SHORT: Record<Plan, string> = { month: "месяц", year: "год", lifetime: "навсегда" };
 
 async function sendPlans(user: User, chatId: number, d: Deps) {
   const s = await d.db.subscription(user.id);
   const head = `⭐ B&T Planner Pro\n${PRO_PITCH}\n\n${statusLine(s)}`;
   if (s.status === "lifetime") return void await d.tg.sendMessage(chatId, head);
-  if (!d.pay) return void await d.tg.sendMessage(chatId, `${head}\n\nОплата скоро появится.`);
+  const card = !!(d.platega && d.miniappUrl);
+  if (!d.pay && !card) return void await d.tg.sendMessage(chatId, `${head}\n\nОплата скоро появится.`);
   const sold = s.founder_sold ?? 0;
   const onSale = plansOnSale(sold);
-  const links = await invoiceLinks(d.pay, onSale);
+  const terms = d.miniappUrl ? `\nОплачивая, ты принимаешь условия: ${doc(d.miniappUrl, "terms.html")}` : "";
+  if (!card) {
+    const links = await invoiceLinks(d.pay!, onSale);
+    return void await d.tg.sendMessage(
+      chatId,
+      `${head}\n\nСейчас оплата звёздами Telegram, картой и СБП — скоро. Месяц продлевается сам, отменить можно в любой момент в настройках Telegram.` + terms,
+      onSale.map((p) => {
+        const note = planNote(p, sold);
+        return [{ text: `${PLANS[p].title} — ${planPriceText(p)}${note ? ` · ${note}` : ""}`, url: links[p]! }];
+      }),
+    );
+  }
+  // вторая подписка списывала бы дважды — пока идёт автоплатёж, месяц картой не предлагаем
+  const autopay = d.platega!.autopay;
+  const rows: Button[][] = onSale.filter((p) => !(s.autorenew && usesAutopay(d.platega!, p))).map((p) => {
+    const note = planNote(p, sold);
+    return [{
+      text: `💳 ${PLANS[p].title} — ${rubText(PLANS[p].rub)}${FEE}${usesAutopay(d.platega!, p) ? " в месяц" : ""}${note ? ` · ${note}` : ""}`,
+      callback_data: `card:${p}`,
+    }];
+  });
+  if (d.pay) {
+    const links = await invoiceLinks(d.pay, onSale);
+    rows.push(onSale.map((p) => ({ text: `⭐ ${PLANS[p].stars} · ${SHORT[p]}`, url: links[p]! })));
+  }
+  if (s.autorenew) rows.push([{ text: "Отключить автопродление", callback_data: "card:cancel" }]);
   await d.tg.sendMessage(
     chatId,
-    `${head}\n\nСейчас оплата звёздами Telegram, картой и СБП — скоро. Месяц продлевается сам, отменить можно в любой момент в настройках Telegram.` +
-      (d.miniappUrl ? `\nОплачивая, ты принимаешь условия: ${doc(d.miniappUrl, "terms.html")}` : ""),
-    onSale.map((p) => {
-      const note = planNote(p, sold);
-      return [{ text: `${PLANS[p].title} — ${planPriceText(p)}${note ? ` · ${note}` : ""}`, url: links[p]! }];
-    }),
+    `${head}\n\n` +
+      (autopay
+        ? "💳 Месяц — автоплатёж по СБП, отключить можно в любой момент здесь же. Год и «навсегда» — разовая оплата картой, СБП или SberPay."
+        : "💳 Картой, СБП или SberPay — разовая оплата, без автопродления.") +
+      ` ${FEE_NOTE}` +
+      (d.pay ? "\n⭐ Или звёздами Telegram — нижний ряд; месяц звёздами продлевается сам, отменить — в настройках Telegram." : "") +
+      terms,
+    rows,
   );
+}
+
+const CARD_FAILED = "Не получилось открыть оплату — попробуй ещё раз через минуту. Если повторится, напиши в /support.";
+
+// «💳 …» из /pro: заказ → ссылка Platega. Pro включит колбэк Platega, а не эта кнопка.
+async function startCard(user: User, chatId: number, plan: Plan, d: Deps) {
+  const s = await d.db.subscription(user.id);
+  if (plan === "lifetime" && !plansOnSale(s.founder_sold ?? 0).includes(plan)) {
+    return void await d.tg.sendMessage(chatId, "Места Founder закончились — открой /pro, там год и месяц.");
+  }
+  if (usesAutopay(d.platega!, plan) && s.autorenew) {
+    return void await d.tg.sendMessage(chatId, "Автоплатёж уже подключён — Pro продлевается сам. Отключить — в /pro.");
+  }
+  let url: string;
+  try {
+    url = await startCheckout({
+      createOrder: (u, p, amount, kind) => d.db.createPlategaOrder(u, p, amount, kind),
+      attach: (order, id) => d.db.attachPlategaOrder(order, id),
+    }, d.platega!, {
+      userId: user.id, tgId: user.tg_id, userName: user.tg_username ? `@${user.tg_username}` : `tg:${user.tg_id}`,
+      plan, miniappUrl: d.miniappUrl!,
+    });
+  } catch (e) {
+    console.error("platega checkout failed", e);
+    return void await d.tg.sendMessage(chatId, CARD_FAILED);
+  }
+  const price = `${rubText(PLANS[plan].rub)}${FEE}`;
+  const terms = `\nОплачивая, ты принимаешь условия: ${doc(d.miniappUrl!, "terms.html")}`;
+  if (usesAutopay(d.platega!, plan)) {
+    return void await d.tg.sendMessage(chatId,
+      `💳 ${PLANS[plan].title} — ${price} в месяц, автоплатёж по СБП.\n\n` +
+        "На странице оплаты введи почту и подтверди подписку в приложении банка — на это 30 минут. " +
+        "Pro включится сам после первого списания, дальше продлевается каждый месяц. Отключить — в /pro в любой момент.\n" +
+        FEE_NOTE + terms,
+      [[{ text: `Оформить — ${price} в месяц`, url }]]);
+  }
+  await d.tg.sendMessage(chatId,
+    `💳 ${PLANS[plan].title} — ${price}, разово.\n\n` +
+      "Оплата картой, СБП или SberPay на странице Platega, ссылка действует полчаса. Pro включится сам, как только платёж пройдёт.\n" +
+      FEE_NOTE + terms,
+    [[{ text: `Оплатить ${price}`, url }]]);
+}
+
+async function cancelAutorenew(user: User, chatId: number, messageId: number, d: Deps) {
+  const id = await d.db.activePlategaSubscription(user.id);
+  if (!id) return void await d.tg.editMessage(chatId, messageId, "Автоплатёж уже отключён.");
+  try {
+    await d.platega!.cancelSubscription(id);
+  } catch (e) {
+    console.error("platega cancel failed", e);
+    return void await d.tg.sendMessage(chatId, "Не получилось отключить автоплатёж — попробуй ещё раз или напиши в /support.");
+  }
+  await d.db.markPlategaCancelled(id);
+  const s = await d.db.subscription(user.id);
+  await d.tg.editMessage(chatId, messageId,
+    `Автопродление отключено — больше списаний не будет.${s.pro_until ? ` Pro работает до ${fmtDay(s.pro_until)}.` : ""}`);
 }
 
 // Telegram спрашивает перед списанием: счёт наш, сумма актуальная, человек известен.
@@ -210,6 +303,13 @@ async function handleMessage(msg: any, d: Deps) {
   const chatId: number = msg.chat.id;
   const username = uname(msg.from);
   const name = [msg.from.first_name, msg.from.last_name].filter(Boolean).join(" ");
+
+  // поддержка — всем, даже без доступа и до соглашения; /paysupport Telegram требует от ботов с оплатой
+  if (msg.text === "/support" || msg.text === "/paysupport") {
+    const v = renderSupport();
+    await d.tg.sendMessage(chatId, v.text, v.buttons);
+    return;
+  }
 
   let user = await d.db.findUser(msg.from.id);
   if (!user) {
@@ -406,6 +506,19 @@ async function handleCallback(cq: any, d: Deps) {
     return;
   }
   const [action, ...rest] = String(cq.data ?? "").split(":");
+
+  if (action === "card") {
+    if (!d.platega || !d.miniappUrl) return void await d.tg.answerCallback(cq.id, "Оплата картой сейчас недоступна");
+    if (rest[0] === "cancel") {
+      await d.tg.answerCallback(cq.id);
+      return await cancelAutorenew(user, chatId, messageId, d);
+    }
+    const plan = rest[0];
+    if (!(plan && Object.hasOwn(PLANS, plan))) return void await d.tg.answerCallback(cq.id);
+    if (!await d.db.rateLimit(user.id, "checkout")) return void await d.tg.answerCallback(cq.id, "Подожди пару минут");
+    await d.tg.answerCallback(cq.id, "Открываю оплату…");
+    return await startCard(user, chatId, plan as Plan, d);
+  }
 
   if (action === "inv") {
     if (!user.is_admin) {

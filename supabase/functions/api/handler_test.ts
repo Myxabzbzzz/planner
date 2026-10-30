@@ -3,6 +3,7 @@ import { handleApi } from "./handler.ts";
 import type { ApiDb, ApiUser, InboxInsert } from "./db.ts";
 import { signInitData } from "./initdata.ts";
 import { mintSession, SESSION_MAX } from "./session.ts";
+import type { Platega } from "../_shared/platega.ts";
 
 const TOKEN = "123:ABC";
 const NOW = 1_790_900_000;
@@ -876,4 +877,88 @@ Deno.test("сессия: при ошибке токен не выдаётся", 
   db.user = null;
   const r = await run(await req("/today", { init: await initAged(60) }), db);
   assertEquals([r.status, r.session], [403, null]);
+});
+
+// ——— Platega: карта и СБП ———
+
+class FakePlatega implements Platega {
+  autopay = true;
+  made: string[] = [];
+  cancelled: string[] = [];
+  async createPayment(p: { orderId: string; amountRub: number; returnUrl: string; tgId: number }) {
+    this.made.push(`pay:${p.orderId}:${p.amountRub}:${p.returnUrl}:${p.tgId}`);
+    return { transactionId: "tx-1", url: "https://pay.platega.io/?id=tx-1" };
+  }
+  async createSubscription(p: { amountRub: number }) {
+    this.made.push(`sub:${p.amountRub}`);
+    return { transactionId: "sub-1", url: "https://pay.platega.io/subscription/sub-1" };
+  }
+  async cancelSubscription(id: string) { this.cancelled.push(id); }
+}
+
+function plategaDb(sub: Record<string, unknown> = {}, active: string | null = null) {
+  const db = new FakeApiDb();
+  db.rpc = (fn: string, args: unknown[]) => {
+    db.calls.push([fn, args]);
+    if (fn === "api_subscription") return Promise.resolve({ status: "free", pro_until: null, ai_left: 3, ai_per_day: 3, ...sub });
+    if (fn === "platega_order_create") return Promise.resolve("o-1");
+    if (fn === "platega_active_subscription") return Promise.resolve(active);
+    return Promise.resolve(null);
+  };
+  return db;
+}
+
+const withPlatega = (db: FakeApiDb, platega = new FakePlatega()) =>
+  ({ db, botToken: TOKEN, nowSec: () => NOW, platega, miniappUrl: "https://app.example/" });
+
+Deno.test("GET /subscription says which payment methods are on", async () => {
+  const r = await handleApi(await req("/subscription"), withPlatega(plategaDb({ autorenew: true })));
+  const body = await r.json();
+  assertEquals(body.methods, { card: true, autopay: true, stars: false });
+  assertEquals(body.autorenew, true);
+  const plain = await run(await req("/subscription"), plategaDb());
+  assertEquals(plain.body.methods, { card: false, autopay: false, stars: false });
+});
+
+Deno.test("POST /subscription/platega: year is a one-off payment back to paid.html, month an SBP subscription", async () => {
+  const platega = new FakePlatega();
+  const db = plategaDb();
+  const year = await handleApi(await req("/subscription/platega", { method: "POST", body: { plan: "year" } }), withPlatega(db, platega));
+  assertEquals([year.status, await year.json()], [200, { url: "https://pay.platega.io/?id=tx-1" }]);
+  const month = await handleApi(await req("/subscription/platega", { method: "POST", body: { plan: "month" } }), withPlatega(db, platega));
+  assertEquals([month.status, await month.json()], [200, { url: "https://pay.platega.io/subscription/sub-1" }]);
+  assertEquals(platega.made, ["pay:o-1:2090:https://app.example/paid.html:7", "sub:280"]);
+  assertEquals(db.calls.filter(([fn]) => fn.startsWith("platega_")), [
+    ["platega_order_create", ["u1", "year", 2090, "payment"]],
+    ["platega_order_attach", ["o-1", "tx-1"]],
+    ["platega_order_create", ["u1", "month", 280, "subscription"]],
+    ["platega_order_attach", ["o-1", "sub-1"]],
+  ]);
+  assertEquals(db.rateChecks.filter(([a]) => a === "checkout").length, 2);
+});
+
+Deno.test("POST /subscription/platega refuses a second autopay, sold-out Founder, bad plan and missing keys", async () => {
+  const platega = new FakePlatega();
+  const again = await handleApi(await req("/subscription/platega", { method: "POST", body: { plan: "month" } }),
+    withPlatega(plategaDb({ autorenew: true }), platega));
+  assertEquals([again.status, await again.json()], [409, { error: "already_subscribed" }]);
+  const sold = await handleApi(await req("/subscription/platega", { method: "POST", body: { plan: "lifetime" } }),
+    withPlatega(plategaDb({ founder_sold: 100 }), platega));
+  assertEquals([sold.status, await sold.json()], [409, { error: "sold_out" }]);
+  const bad = await handleApi(await req("/subscription/platega", { method: "POST", body: { plan: "forever" } }), withPlatega(plategaDb(), platega));
+  assertEquals(bad.status, 400);
+  assertEquals(platega.made, []);
+  const off = await run(await req("/subscription/platega", { method: "POST", body: { plan: "year" } }), plategaDb());
+  assertEquals(off.status, 503);
+});
+
+Deno.test("POST /subscription/cancel stops the autopay at Platega and marks it at once", async () => {
+  const platega = new FakePlatega();
+  const db = plategaDb({}, "sub-1");
+  const r = await handleApi(await req("/subscription/cancel", { method: "POST", body: {} }), withPlatega(db, platega));
+  assertEquals([r.status, await r.json()], [200, { ok: true }]);
+  assertEquals(platega.cancelled, ["sub-1"]);
+  assertEquals(db.calls.at(-1), ["platega_callback", ["", "sub-1", "sub-1", "SUBSCRIPTION_CANCELLED", null, null, null]]);
+  const none = await handleApi(await req("/subscription/cancel", { method: "POST", body: {} }), withPlatega(plategaDb(), platega));
+  assertEquals(none.status, 404);
 });
